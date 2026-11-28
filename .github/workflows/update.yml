@@ -12,6 +12,18 @@ on:
         description: "Publish even if the refresh time is unchanged"
         type: boolean
         default: false
+      allow_shrink:
+        description: "Publish even if a table is empty or lost more than 20% of its rows"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: update
+  cancel-in-progress: false
 
 jobs:
   update:
@@ -29,4 +41,15 @@ jobs:
       - name: Publish if the dashboard was refreshed
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          ALLOW_SHRINK: ${{ inputs.allow_shrink && '1' || '' }}
         run: python publish.py ${{ inputs.force && '--force' || '' }}
+
+      - name: Open or comment on issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="OPM hiring dashboard update failed"
+          body="Run failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          num=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number -q '.[0].number')
+          if [ -n "$num" ]; then gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body "$body"; else gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"; fi

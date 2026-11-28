@@ -35,6 +35,61 @@ def test_column_notes_report_counts_from_the_data():
     assert "2 rows" in text and "Closed 2, Removed 1, Open 1" in text
 
 
+CARD = """| Table | Rows | Columns |
+|---|---|---|
+| `big` | 1,000 | 2 |
+| `small` | 3 | 2 |
+| `gone` | 500 | 4 |
+"""
+
+
+def test_shrink_problems():
+    import pandas as pd
+    t = lambda n: pd.DataFrame({"x": range(n)})  # noqa: E731
+    assert publish.shrink_problems(CARD, {"big": t(900), "small": t(2), "gone": t(500)}) == []
+    p = publish.shrink_problems(CARD, {"big": t(799), "small": t(0), "new": t(5)})
+    assert p == ["small: 0 rows", "gone: in the current dataset (500 rows) but not in this pull",
+                 "big: 799 rows, down from 1,000"]
+    assert publish.shrink_problems(None, {"a": t(1)}) == []
+
+
+def test_card_row_pattern_reads_the_generated_card():
+    import pandas as pd
+    tables = {"usas_source": pd.DataFrame({"Announcement Open Date": ["2020-01-01"], "USAJOBS Control Number": ["1"],
+                                           "Direct Hire Indicator": ["false"], "Announcement Status": ["Open"],
+                                           "Announcement Number": ["A"]}),
+              "announcement_fact": pd.DataFrame({"USAJOBS Control Number": ["1", "2"]})}
+    c = publish.card(tables, "x", {})
+    assert dict(publish.CARD_ROW.findall(c)) == {"usas_source": "1", "announcement_fact": "2"}
+
+
+def test_hf_retry():
+    from types import SimpleNamespace
+
+    class HTTPError(Exception):
+        def __init__(self, status):
+            self.response = SimpleNamespace(status_code=status)
+    calls = []
+
+    def fn(status):
+        calls.append(status)
+        if len(calls) < 3:
+            raise HTTPError(status)
+        return "ok"
+    assert publish.hf_retry(fn, 503, wait=0) == "ok" and len(calls) == 3
+    calls.clear()
+    try:
+        publish.hf_retry(fn, 401, wait=0)
+        raise AssertionError("401 should not be retried")
+    except HTTPError:
+        assert len(calls) == 1
+    calls.clear()
+    try:
+        publish.hf_retry(fn, 429, tries=2, wait=0)
+        raise AssertionError("should give up after 2 tries")
+    except HTTPError:
+        assert len(calls) == 2
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

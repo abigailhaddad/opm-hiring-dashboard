@@ -6,11 +6,16 @@ The dashboard's refresh time comes from USAS Source, whose last column is named 
 "<month>/<day>/<year> <time>"). That column is renamed `dashboard_refreshed_at` so the schema stays the same from
 one refresh to the next. Nothing is uploaded if the dataset already holds this refresh, unless --force.
 Every count in the card is computed from the files.
+
+Nothing is uploaded either if a table is empty or has lost more than MAX_DROP of the rows the current card lists
+for it, unless --allow-shrink (or ALLOW_SHRINK=1).
 """
 import argparse
 import json
+import os
 import re
 import sys
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -20,6 +25,52 @@ PROJECT_URL = "https://github.com/abigailhaddad/opm-hiring-dashboard"
 DASHBOARD_URL = "https://www.opm.gov/policy-data-oversight/federal-hiring-and-selection-outcome-dashboard/"
 REFRESH_HEADER = re.compile(r"^\d{1,2}/\d{1,2}/\d{4} \d{1,2}:\d{2}:\d{2} [AP]M$")
 MARKER = "Dashboard refreshed: "
+MAX_DROP = 0.2
+CARD_ROW = re.compile(r"^\| `(\w+)` \| ([\d,]+) \| \d+ \|$", re.M)
+
+
+def _transient(e: Exception) -> bool:
+    """A rate limit, a server error, or a dropped connection: worth another try."""
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    if status is not None:
+        return status in (408, 429, 500, 502, 503, 504)
+    return isinstance(e, (ConnectionError, TimeoutError)) or any(
+        c.__name__ in ("TransportError", "ConnectionError", "Timeout") for c in type(e).__mro__)
+
+
+def hf_retry(fn, *args, tries=4, wait=10, **kwargs):
+    """fn(*args, **kwargs), tried up to `tries` times on transient errors (wait, 2*wait, 4*wait seconds apart).
+    huggingface_hub retries its file uploads but not the final commit call itself."""
+    for attempt in range(tries):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as e:
+            if attempt == tries - 1 or not _transient(e):
+                raise
+            print(f"Hugging Face: {e} (try {attempt + 1} of {tries}); retrying", flush=True)
+            time.sleep(wait * 2 ** attempt)
+
+
+def current_card() -> str | None:
+    """The dataset card now on Hugging Face, or None if the dataset or its card doesn't exist yet.
+    Any other error (auth, outage after retries) stops the run rather than publishing blind."""
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError
+    try:
+        return Path(hf_retry(hf_hub_download, REPO_ID, "README.md", repo_type="dataset")).read_text()
+    except (EntryNotFoundError, RepositoryNotFoundError):
+        return None
+
+
+def shrink_problems(old_card: str | None, tables: dict[str, pd.DataFrame]) -> list[str]:
+    """Tables that are empty, missing, or (with 100+ rows) have lost more than MAX_DROP of the rows the current
+    card lists."""
+    old = {n: int(c.replace(",", "")) for n, c in CARD_ROW.findall(old_card or "")}
+    out = [f"{n}: 0 rows" for n, df in tables.items() if len(df) == 0]
+    out += [f"{n}: in the current dataset ({was:,} rows) but not in this pull" for n, was in old.items() if n not in tables]
+    out += [f"{n}: {len(tables[n]):,} rows, down from {was:,}" for n, was in old.items()  # small lookups may vary
+            if n in tables and was >= 100 and 0 < len(tables[n]) < (1 - MAX_DROP) * was]
+    return out
 
 
 def load(data: Path) -> tuple[dict[str, pd.DataFrame], str]:
@@ -158,17 +209,18 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=Path("publish"))
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--allow-shrink", action="store_true", help="publish even if a table is empty or much smaller")
     a = ap.parse_args()
     tables, refreshed = load(a.data)
-    if not a.force and not a.dry_run:
-        from huggingface_hub import HfApi, hf_hub_download
-        try:
-            old = Path(hf_hub_download(REPO_ID, "README.md", repo_type="dataset")).read_text()
-            if f"{MARKER}**{refreshed}**" in old:
-                print(f"dataset already holds the refresh of {refreshed}; nothing uploaded")
-                return 0
-        except Exception:  # noqa: BLE001 - a new or empty dataset has no card yet
-            pass
+    if not a.dry_run:
+        old = current_card()
+        if not a.force and old and f"{MARKER}**{refreshed}**" in old:
+            print(f"dataset already holds the refresh of {refreshed}; nothing uploaded")
+            return 0
+        problems = shrink_problems(old, tables)
+        if problems and not (a.allow_shrink or os.environ.get("ALLOW_SHRINK") == "1"):
+            raise SystemExit("Not publishing; these tables shrank (rerun with --allow-shrink or ALLOW_SHRINK=1 "
+                             "if the dashboard really lost them):\n  " + "\n  ".join(problems))
     (a.out / "data").mkdir(parents=True, exist_ok=True)
     for n, df in tables.items():
         df.to_parquet(a.out / "data" / f"{n}.parquet", index=False)
@@ -183,9 +235,9 @@ def main() -> int:
         return 0
     from huggingface_hub import HfApi
     api = HfApi()
-    api.create_repo(REPO_ID, repo_type="dataset", exist_ok=True)
-    info = api.upload_folder(repo_id=REPO_ID, repo_type="dataset", folder_path=str(a.out),
-                             commit_message=f"Dashboard refresh of {refreshed}")
+    hf_retry(api.create_repo, REPO_ID, repo_type="dataset", exist_ok=True)
+    info = hf_retry(api.upload_folder, repo_id=REPO_ID, repo_type="dataset", folder_path=str(a.out),
+                    commit_message=f"Dashboard refresh of {refreshed}")
     print(info)
     return 0
 
