@@ -57,7 +57,7 @@ USAS_COLUMNS = [f"c{i}" for i in range(12)]
 
 
 def test_resource_key():
-    assert pull.resource_key(pull.EMBED_URL) == "f3a4200a-fa0b-4a89-8b2b-1a0d245f7658"
+    assert pull.resource_key(pull.EMBED_URL) == "43e62ad5-a99f-4326-a7ba-d5aebd260ca3"
 
 
 def test_decode_first_page():

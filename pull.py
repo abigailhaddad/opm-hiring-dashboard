@@ -12,7 +12,7 @@ import requests
 
 EMBED_URL = (
     "https://app.powerbigov.us/view?r="
-    "eyJrIjoiZjNhNDIwMGEtZmEwYi00YTg5LThiMmItMWEwZDI0NWY3NjU4IiwidCI6IjNjZTA3YzBiLTMwYzUtNGJjZC1hZDkyLTIzODk3NWI2NDlhZiJ9"
+    "eyJrIjoiNDNlNjJhZDUtYTk5Zi00MzI2LWE3YmEtZDVhZWJkMjYwY2EzIiwidCI6IjNjZTA3YzBiLTMwYzUtNGJjZC1hZDkyLTIzODk3NWI2NDlhZiJ9"
 )
 API_BASE = "https://wabi-us-gov-virginia-api.analysis.usgovcloudapi.net/public/reports/"
 PAGE_SIZE = 5000
